@@ -517,3 +517,5 @@
   .play-fab { right: 18px; bottom: 18px; }
   .app.has-float-fab .content { padding-bottom: 128px; }
 }
+
+.mem-result { padding: 0 16px 14px; line-height: 1.65; overflow-wrap: anywhere; white-space: normal; }

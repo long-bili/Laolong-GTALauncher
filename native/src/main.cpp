@@ -219,8 +219,10 @@ void dispatch(std::string body) {
             json data = core::handle(cmd, args);
             replyAsync(id, {{"ok", true}, {"data", data}});
         } catch (const std::exception& e) {
+            logLine(("bridge error (" + cmd + "): " + std::string(e.what())).c_str());
             replyAsync(id, {{"ok", false}, {"error", e.what()}});
         } catch (...) {
+            logLine(("bridge error (" + cmd + "): unknown").c_str());
             replyAsync(id, {{"ok", false}, {"error", "未知错误"}});
         }
     }).detach();
@@ -717,7 +719,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                                 })
                                 .Get());
                 }
-                SetTimer(hwnd, 3, 700, nullptr);
+                SetTimer(hwnd, 3, 14000, nullptr);
             } else if (wp == 12) {
                 KillTimer(hwnd, 12);
                 PostMessageW(hwnd, WM_CLOSE, 0, 0);
@@ -729,7 +731,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 KillTimer(hwnd, 3);
                 if (g_webview) {
                     g_webview->ExecuteScript(
-                        L"JSON.stringify({theme:document.documentElement.dataset.theme,play:(function(){var f=document.getElementById('playFab');if(!f)return null;var r=f.getBoundingClientRect();return{hidden:f.classList.contains('hidden'),ghosts:document.querySelectorAll('.play-ghost').length,right:Math.round(innerWidth-r.right),bottom:Math.round(innerHeight-r.bottom),w:Math.round(r.width),h:Math.round(r.height),pad:getComputedStyle(document.getElementById('content')).paddingBottom};})()})",
+                        L"JSON.stringify({mandy:(function(){var f=document.getElementById('mandySwitch');return f?{checked:f.checked,disabled:f.disabled}:null;})(),theme:document.documentElement.dataset.theme,play:(function(){var f=document.getElementById('playFab');if(!f)return null;var r=f.getBoundingClientRect();return{hidden:f.classList.contains('hidden'),ghosts:document.querySelectorAll('.play-ghost').length,right:Math.round(innerWidth-r.right),bottom:Math.round(innerHeight-r.bottom),w:Math.round(r.width),h:Math.round(r.height),pad:getComputedStyle(document.getElementById('content')).paddingBottom};})()})",
                         Callback<ICoreWebView2ExecuteScriptCompletedHandler>(
                             [](HRESULT, LPCWSTR result) -> HRESULT {
                                 logLine(("post shot: " + core::narrow(result ? result : L"")).c_str());

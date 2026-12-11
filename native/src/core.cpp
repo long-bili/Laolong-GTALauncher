@@ -14,6 +14,7 @@
 #include <dxgi1_6.h>
 #include <tlhelp32.h>
 #include <psapi.h>
+#include <winhttp.h>
 #include <wchar.h>
 
 #include <algorithm>
@@ -66,6 +67,8 @@ std::string lower(std::string s) {
     return s;
 }
 
+
+json mandyState();  // defined in core scope below (after the anonymous namespace)
 
 namespace {
 
@@ -274,37 +277,6 @@ std::wstring resolveFile(const std::string& name) {
 }
 
 // ---------------------------------------------------------------- detection
-bool packageLooksRight(const std::wstring& root) { return fileExists(join(join(root, L"bin"), L"larp.exe")); }
-
-std::vector<std::string> detectRoots() {
-    std::vector<std::wstring> candidates;
-    if (!g_config.larpRoot.empty()) candidates.push_back(widen(g_config.larpRoot));
-    wchar_t envRoot[1024];
-    if (GetEnvironmentVariableW(L"LARP_ROOT", envRoot, 1024)) candidates.push_back(envRoot);
-    std::wstring dir = exeDir();
-    candidates.push_back(join(dir, L"Larp"));
-    candidates.push_back(join(join(dir, L".."), L"Larp"));
-    candidates.push_back(join(join(join(dir, L".."), L".."), L"Larp"));
-    for (const wchar_t* drive : {L"C:", L"D:", L"E:", L"F:", L"G:"}) {
-        candidates.push_back(std::wstring(drive) + L"\\Larp");
-        candidates.push_back(std::wstring(drive) + L"\\Games\\Larp");
-        candidates.push_back(std::wstring(drive) + L"\\LarpCity");
-    }
-    wchar_t home[MAX_PATH];
-    if (GetEnvironmentVariableW(L"USERPROFILE", home, MAX_PATH)) {
-        candidates.push_back(join(home, L"Larp"));
-        candidates.push_back(join(home, L"Desktop\\Larp"));
-        candidates.push_back(join(home, L"Downloads\\Larp"));
-    }
-    std::vector<std::string> out;
-    for (auto& c : candidates) {
-        std::wstring n = normalizePath(c);
-        if (n.empty() || !packageLooksRight(n)) continue;
-        std::string s = narrow(n);
-        if (std::find(out.begin(), out.end(), s) == out.end()) out.push_back(s);
-    }
-    return out;
-}
 
 // ---------------------------------------------------------------- reports
 struct DirSize {
@@ -801,10 +773,13 @@ bool enablePrivilege(const wchar_t* name) {
     return ok && err == ERROR_SUCCESS;
 }
 
+json lastMemClean;
+
 json memoryCleanup() {
     const double MB = 1024.0 * 1024.0;
     json out;
     out["ok"] = true;
+    try {
 
     MEMORYSTATUSEX before{};
     before.dwLength = sizeof(before);
@@ -878,26 +853,9 @@ json memoryCleanup() {
         }
     }
 
-    // Trim + restore the system file cache (the classic, fully reversible trick).
-    bool cacheOk = false;
-    auto pGetCache = (BOOL(WINAPI*)(DWORDLONG*, DWORDLONG*, DWORD*))GetProcAddress(k32, "K32GetSystemFileCacheSize");
-    auto pSetCache = (BOOL(WINAPI*)(DWORDLONG, DWORDLONG, DWORD))GetProcAddress(k32, "K32SetSystemFileCacheSize");
-    if (!pGetCache || !pSetCache) {
-        auto psapi = LoadLibraryW(L"psapi.dll");
-        if (psapi) {
-            if (!pGetCache) pGetCache = (BOOL(WINAPI*)(DWORDLONG*, DWORDLONG*, DWORD*))GetProcAddress(psapi, "GetSystemFileCacheSize");
-            if (!pSetCache) pSetCache = (BOOL(WINAPI*)(DWORDLONG, DWORDLONG, DWORD))GetProcAddress(psapi, "SetSystemFileCacheSize");
-        }
-    }
-    if (pGetCache && pSetCache) {
-        DWORDLONG minB = 0, maxB = 0;
-        DWORD flags = 0;
-        if (pGetCache(&minB, &maxB, &flags) && pSetCache((DWORDLONG)-1, (DWORDLONG)-1, 0)) {
-            cacheOk = true;
-            Sleep(150);
-            pSetCache(minB, maxB, flags); // put the original limits back
-        }
-    }
+    // NOTE: we deliberately do NOT touch SetSystemFileCacheSize here. The
+    // trim/restore trick can leave the file cache capped if the restore fails,
+    // which would make the whole system (and the game) crawl afterwards.
 
     MEMORYSTATUSEX after{};
     after.dwLength = sizeof(after);
@@ -915,7 +873,6 @@ json memoryCleanup() {
     out["tried"] = tried;
     out["trimmed"] = trimmed;
     out["purgeOk"] = purgeOk;
-    out["cacheOk"] = cacheOk;
     out["gameRunning"] = gameRunning;
     out["lowMemory"] = low;
     if (low) {
@@ -925,11 +882,18 @@ json memoryCleanup() {
         out["lowMemoryWarning"] = buf;
     }
     out["freedTotalMB"] = (int)(freedWS / MB + availFreed + 0.5);
+    lastMemClean = out;
+    } catch (const std::exception& e) {
+        out["ok"] = false;
+        out["error"] = e.what();
+    } catch (...) {
+        out["ok"] = false;
+        out["error"] = "unknown";
+    }
     return out;
 }
 
-void runPreLaunchCleanup() {
-    json r = memoryCleanup();
+void logMemResult(const json& r) {
     std::string line = "内存清理：";
     if (r.value("gameRunning", false)) {
         line += "游戏运行中，仅清理系统缓存，不修剪程序工作集；";
@@ -1097,7 +1061,13 @@ void startLaunch() {
     std::wstring cwd = plan.cwd;
     std::vector<wchar_t> env = buildEnvBlock(plan.env);
 
-    if (g_config.preClean) runPreLaunchCleanup();
+    // Run the cleanup BEFORE larp.exe is created, so the freed memory is
+    // available to the game. Console lines are pushed after the line reset
+    // below (they would be wiped otherwise).
+    if (g_config.preClean) {
+        try { lastMemClean = memoryCleanup(); }
+        catch (...) { lastMemClean = {{"ok", false}, {"error", "清理过程出错"}}; }
+    }
 
     BOOL ok = CreateProcessW(plan.exe.c_str(), cmdline.data(), nullptr, nullptr, TRUE,
                              CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT, env.data(), cwd.c_str(), &si, &pi);
@@ -1138,10 +1108,7 @@ void startLaunch() {
     std::thread(readerLoop, outRead, "stdout").detach();
     std::thread(readerLoop, errRead, "stderr").detach();
 
-    if (g_config.preClean) {
-        // re-run the report so the numbers reflect the moment right before the game starts
-        // (the cleanup itself already logged its lines)
-    }
+    if (g_config.preClean && lastMemClean.is_object()) logMemResult(lastMemClean);
     pushLine("launcher", "启动命令：" + plan.command);
     pushLine("launcher", "工作目录：" + narrow(plan.cwd));
     emit({{"event", "status"}, {"data", buildLaunchState()}});
@@ -1401,13 +1368,7 @@ json buildLaunchState() {
 }
 
 json buildState() {
-    if (g_config.larpRoot.empty()) {
-        auto roots = detectRoots();
-        if (!roots.empty()) {
-            g_config.larpRoot = roots.front();
-            saveConfig();
-        }
-    }
+    // The user chooses the Larp directory themselves; nothing is auto-probed.
     std::wstring root = g_config.larpRoot.empty() ? std::wstring() : widen(g_config.larpRoot);
 
     json files;
@@ -1436,11 +1397,11 @@ json buildState() {
 
     json out;
     out["config"] = configJson;
-    out["roots"] = detectRoots();
     out["package"] = packageReport();
     out["game"] = gameReport();
     out["saves"] = savesReport();
     out["mods"] = modsReport();
+    out["mods"]["mandy"] = mandyState();
     out["hardware"] = {{"gpu", hw.gpu},
                        {"gpuRam", hw.gpuRam},
                        {"driver", hw.driver},
@@ -1496,12 +1457,261 @@ std::wstring pickFolder(HWND owner, const std::wstring& title, const std::wstrin
 
 void stopLaunchImpl() {
     if (!g_launch.running || !g_launch.process) return;
-    pushLine("launcher", "正在请求关闭游戏进程…");
+    pushLine("launcher", "正在结束 LARP 进程（不触碰由它启动的游戏进程）…");
+    // 只终止 larp.exe 本身：绝不能带 /T，否则会连带终止它启动的游戏子进程。
     char cmd[128];
-    snprintf(cmd, sizeof(cmd), "/pid %lu /T /F", (unsigned long)g_launch.pid);
-    runCapture(L"taskkill.exe", widen(cmd), L"", 15000);
+    snprintf(cmd, sizeof(cmd), "/pid %lu /F", (unsigned long)g_launch.pid);
+    CaptureResult r = runCapture(L"taskkill.exe", widen(cmd), L"", 15000);
+    if (!r.ok && !r.error.empty()) pushLine("launcher", "taskkill: " + r.error);
+    // 兜底：确认 larp.exe 是否真的退出；仍在运行就直接结束其句柄。
+    DWORD code = 0;
+    if (GetExitCodeProcess(g_launch.process, &code) && code == STILL_ACTIVE) {
+        pushLine("launcher", "taskkill 未生效，直接终止 larp.exe…");
+        TerminateProcess(g_launch.process, 0);
+    }
+    pushLine("launcher", "LARP 进程已结束；若游戏窗口仍在运行，请手动关闭。");
 }
 
+
+// -------------------------------------------------------------- Mandy-love mod
+void logCore(const std::string& text);
+// github.com/Cosatal/Mandy-love — replaces Lucia with Mandy. For larp runners
+// the mod installs as bin\winmm.dll (next to larp.exe) plus its
+// protagonist-swap.ini settings file. Downloaded from the repo's zipball at
+// install time; nothing is bundled with this launcher.
+std::wstring mandyDllPath() {
+    std::wstring root = g_config.larpRoot.empty() ? std::wstring() : widen(g_config.larpRoot);
+    return root.empty() ? std::wstring() : join(join(root, L"bin"), L"winmm.dll");
+}
+
+json mandyState() {
+    std::wstring dll = mandyDllPath();
+    std::wstring ini = dll.empty() ? std::wstring()
+                                   : join(join(widen(g_config.larpRoot), L"bin"), L"protagonist-swap.ini");
+    json out;
+    out["installed"] = !dll.empty() && fileExists(dll);
+    out["iniExists"] = !ini.empty() && fileExists(ini);
+    out["dllPath"] = narrow(dll);
+    out["gameRunning"] = g_launch.running;
+    return out;
+}
+
+// Plain HTTPS download via WinHTTP (no IE-zone dependencies). Returns true on
+// HTTP 200 with the body written to `file`.
+bool httpDownload(const std::wstring& url, const std::wstring& outFile) {
+    // split scheme://host/path
+    std::wstring host, path;
+    {
+        std::wstring u = url;
+        size_t p = u.find(L"://");
+        if (p == std::wstring::npos) return false;
+        u = u.substr(p + 3);
+        p = u.find(L'/');
+        if (p == std::wstring::npos) return false;
+        host = u.substr(0, p);
+        path = u.substr(p);
+    }
+
+    // Session order: env proxy (sandbox/CI) -> system proxy -> direct. Each
+    // attempt runs the full request, so a session that cannot reach the host
+    // falls through to the next one.
+    auto openSession = [&](int attempt) -> HINTERNET {
+        HINTERNET s = nullptr;
+        wchar_t buf[1024];
+        bool haveEnv = false;
+        for (const wchar_t* name : {L"https_proxy", L"HTTPS_PROXY", L"http_proxy", L"HTTP_PROXY", L"all_proxy", L"ALL_PROXY"}) {
+            if (GetEnvironmentVariableW(name, buf, 1024)) {
+                std::wstring proxy = buf;
+                size_t sp = proxy.find(L"://");
+                if (sp != std::wstring::npos) proxy = proxy.substr(sp + 3);
+                if (!proxy.empty()) haveEnv = true;
+                break;
+            }
+        }
+        if (haveEnv) {
+            std::wstring proxy = buf;
+            size_t sp = proxy.find(L"://");
+            if (sp != std::wstring::npos) proxy = proxy.substr(sp + 3);
+            s = WinHttpOpen(L"LaolongGTALauncher/1.2.0",
+                            WINHTTP_ACCESS_TYPE_NAMED_PROXY, proxy.c_str(), WINHTTP_NO_PROXY_BYPASS, 0);
+            if (s && attempt == 0) return s;
+            if (s) { WinHttpCloseHandle(s); s = nullptr; }
+        }
+        if (attempt == 1) {
+            s = WinHttpOpen(L"LaolongGTALauncher/1.2.0",
+                            WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, nullptr, nullptr, 0);
+            if (s) return s;
+        }
+        if (attempt == 2) {
+            s = WinHttpOpen(L"LaolongGTALauncher/1.2.0",
+                            WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, nullptr, nullptr, 0);
+            if (s) return s;
+        }
+        if (attempt == 3) {
+            s = WinHttpOpen(L"LaolongGTALauncher/1.2.0",
+                            WINHTTP_ACCESS_TYPE_NO_PROXY, nullptr, nullptr, 0);
+        }
+        return s;
+    };
+
+    bool ok = false;
+    std::string lastError;
+    for (int attempt = 0; attempt < 4 && !ok; attempt++) {
+        HINTERNET ses = openSession(attempt);
+        if (!ses) continue;
+        HINTERNET con = nullptr, req = nullptr;
+        HANDLE hFile = INVALID_HANDLE_VALUE;
+        try {
+            con = WinHttpConnect(ses, host.c_str(), INTERNET_DEFAULT_HTTPS_PORT, 0);
+            if (!con) throw std::runtime_error("connect failed " + std::to_string(GetLastError()));
+            req = WinHttpOpenRequest(con, L"GET", path.c_str(), nullptr, WINHTTP_NO_REFERER,
+                                     WINHTTP_NO_ADDITIONAL_HEADERS, WINHTTP_FLAG_SECURE);
+            if (!req) throw std::runtime_error("request failed " + std::to_string(GetLastError()));
+            DWORD recvTimeout = 30000;
+            WinHttpSetOption(req, WINHTTP_OPTION_RECEIVE_TIMEOUT, &recvTimeout, sizeof(recvTimeout));
+            if (!WinHttpSendRequest(req, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0))
+                throw std::runtime_error("send failed " + std::to_string(GetLastError()));
+            if (!WinHttpReceiveResponse(req, nullptr)) throw std::runtime_error("receive failed " + std::to_string(GetLastError()));
+
+            DWORD status = 0, sz = sizeof(status);
+            WinHttpQueryHeaders(req, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, nullptr,
+                                &status, &sz, WINHTTP_NO_HEADER_INDEX);
+            if (status != 200) throw std::runtime_error("http status " + std::to_string(status));
+
+            hFile = CreateFileW(outFile.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+            if (hFile == INVALID_HANDLE_VALUE) throw std::runtime_error("无法写入临时文件");
+            DWORD total = 0;
+            for (;;) {
+                DWORD read = 0;
+                BYTE buf[64 * 1024];
+                if (!WinHttpReadData(req, buf, sizeof(buf), &read) || read == 0) break;
+                DWORD written = 0;
+                if (!WriteFile(hFile, buf, read, &written, nullptr) || written != read)
+                    throw std::runtime_error("写入临时文件失败");
+                total += written;
+            }
+            ok = total > 0;
+        } catch (const std::exception& e) {
+            lastError = e.what();
+        } catch (...) {
+            lastError = "unknown";
+        }
+        if (hFile != INVALID_HANDLE_VALUE) CloseHandle(hFile);
+        if (req) WinHttpCloseHandle(req);
+        if (con) WinHttpCloseHandle(con);
+        if (ses) WinHttpCloseHandle(ses);
+    }
+    if (!ok) logCore(("mandy: download failed over " + std::to_string(4) + " sessions: " + lastError).c_str());
+    return ok;
+}
+
+void logCore(const std::string& text) {
+    wchar_t base[MAX_PATH];
+    if (!GetEnvironmentVariableW(L"LOCALAPPDATA", base, MAX_PATH)) return;
+    std::wstring dir = std::wstring(base) + L"\\LaolongGTALauncher";
+    std::wstring path = dir + L"\\launcher.log";
+    HANDLE h = CreateFileW(path.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                           nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return;
+    SYSTEMTIME st;
+    GetLocalTime(&st);
+    char buf[600];
+    int n = snprintf(buf, sizeof(buf), "[core] %02u:%02u:%02u.%03u %s\r\n",
+                     st.wHour, st.wMinute, st.wSecond, st.wMilliseconds, text.c_str());
+    DWORD written = 0;
+    WriteFile(h, buf, (DWORD)(n > 0 ? n : 0), &written, nullptr);
+    CloseHandle(h);
+}
+
+json installMandy() {
+    std::wstring root = g_config.larpRoot.empty() ? std::wstring() : widen(g_config.larpRoot);
+    if (root.empty()) throw std::runtime_error("尚未指定 Larp 目录");
+    if (!fileExists(join(join(root, L"bin"), L"larp.exe")))
+        throw std::runtime_error("Larp 目录无效（缺少 bin\\larp.exe）");
+    if (g_launch.running) throw std::runtime_error("游戏运行中，无法更改模组文件");
+
+    wchar_t tbuf[MAX_PATH];
+    GetTempPathW(MAX_PATH, tbuf);
+    std::wstring tmp = std::wstring(tbuf) + L"laolong-mandy";
+    std::wstring zip = join(tmp, L"mandy-love.zip");
+    std::wstring extract = join(tmp, L"extract");
+    makeDirs(extract);
+
+    const wchar_t* zipUrl = L"https://codeload.github.com/Cosatal/Mandy-love/zip/refs/heads/main";
+    if (!httpDownload(zipUrl, zip)) {
+        logCore("mandy: httpDownload FAILED");
+        throw std::runtime_error("下载模组失败。请检查网络后重试。");
+    }
+    logCore("mandy: downloaded, extracting");
+    {
+        WIN32_FILE_ATTRIBUTE_DATA f{};
+        if (GetFileAttributesExW(zip.c_str(), GetFileExInfoStandard, &f)) {
+            unsigned long long zb = ((unsigned long long)f.nFileSizeHigh << 32) | f.nFileSizeLow;
+            logCore(("mandy: zip size " + std::to_string(zb) + " bytes").c_str());
+        }
+    }
+
+    wchar_t sysDir[MAX_PATH];
+    GetSystemDirectoryW(sysDir, MAX_PATH);
+    CaptureResult ex = runCapture(join(std::wstring(sysDir), L"tar.exe"),
+                                  L"-xf \"" + zip + L"\" -C \"" + extract + L"\"", tmp, 60000);
+    if (!ex.ok) throw std::runtime_error("解压模组失败：" + (ex.error.empty() ? "tar.exe" : ex.error));
+
+    std::wstring srcDll;
+    {
+        std::wstring cand = join(join(extract, L"Mandy-love-main"), L"mod\\winmm.dll");
+        if (fileExists(cand)) {
+            srcDll = cand;
+        } else {
+            WIN32_FIND_DATAW fd{};
+            HANDLE h = FindFirstFileW((extract + L"\\*").c_str(), &fd);
+            if (h != INVALID_HANDLE_VALUE) {
+                do {
+                    if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+                        std::wstring cand2 = join(join(extract, fd.cFileName), L"mod\\winmm.dll");
+                        if (fileExists(cand2)) { srcDll = cand2; break; }
+                    }
+                } while (FindNextFileW(h, &fd));
+                FindClose(h);
+            }
+        }
+    }
+    if (srcDll.empty()) throw std::runtime_error("下载的模组里没有 mod\\winmm.dll");
+
+    std::wstring dll = mandyDllPath();
+    makeDirs(join(root, L"bin"));
+    if (!CopyFileW(srcDll.c_str(), dll.c_str(), FALSE))
+        throw std::runtime_error("复制模组到 bin\\winmm.dll 失败");
+
+    json out;
+    out["ok"] = true;
+    out["installed"] = true;
+    out["dllPath"] = narrow(dll);
+    return out;
+}
+
+json removeMandy() {
+    std::wstring dll = mandyDllPath();
+    std::wstring ini = dll.empty() ? std::wstring()
+                                   : join(join(widen(g_config.larpRoot), L"bin"), L"protagonist-swap.ini");
+    if (dll.empty() || (!fileExists(dll) && !fileExists(ini)))
+        throw std::runtime_error("替换模组未安装");
+    if (g_launch.running) throw std::runtime_error("游戏运行中，无法更改模组文件");
+
+    int removed = 0;
+    logCore(("mandy remove: dll=" + narrow(dll) + " exists=" + std::to_string(fileExists(dll))).c_str());
+    if (fileExists(dll) && DeleteFileW(dll.c_str())) removed++;
+    else logCore(("mandy remove: dll delete failed err=" + std::to_string(GetLastError())).c_str());
+    if (fileExists(ini) && DeleteFileW(ini.c_str())) removed++;
+
+    json out;
+    out["ok"] = true;
+    out["installed"] = false;
+    out["removed"] = removed;
+    out["note"] = "以曼迪身份保存的存档会保留她的服装。要完全恢复露西亚："
+                  "先在游戏内把 protagonist-swap.ini 的 mod 设为 off 并重新存档，再关闭此开关。";
+    return out;
+}
 
 json handle(const std::string& cmd, const json& args) {
     if (cmd == "state") return buildState();
@@ -1712,6 +1922,8 @@ json handle(const std::string& cmd, const json& args) {
     }
 
     if (cmd == "mem.clean") return memoryCleanup();
+    if (cmd == "mods.mandy.install") return installMandy();
+    if (cmd == "mods.mandy.remove") return removeMandy();
     if (cmd == "pick.folder") {
         std::wstring title = widen(args.value("title", "选择文件夹"));
         std::wstring initial = widen(args.value("initial", ""));
@@ -1730,7 +1942,11 @@ json handle(const std::string& cmd, const json& args) {
     throw std::runtime_error("未知命令 " + cmd);
 }
 
-json state() { return buildState(); }
+json state() {
+    json st = buildState();
+    st["mods"]["mandy"] = mandyState();
+    return st;
+}
 bool launchRunning() { return g_launch.running; }
 json launchState() { return buildLaunchState(); }
 void stopLaunch() { stopLaunchImpl(); }

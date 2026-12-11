@@ -86,6 +86,9 @@ async function apiPost(path, body = {}) {
       case '/api/stop': return call('launch.stop');
       case '/api/tool': return call('tool', body);
       case '/api/shutdown': return call('app.quit');
+      case '/api/mem/clean': return call('mem.clean', body);
+      case '/api/mods/mandy/install': return call('mods.mandy.install', body);
+      case '/api/mods/mandy/remove': return call('mods.mandy.remove', body);
       default: throw new Error(`未知请求 ${path}`);
     }
   }
@@ -775,6 +778,8 @@ function bindBaseFields() {
     }
   });
 
+  const mandySwitch = $('#mandySwitch');
+  if (mandySwitch) mandySwitch.addEventListener('change', () => setMandy(mandySwitch.checked, mandySwitch));
   $$('[data-act]').forEach((btn) => {
     if (btn.id === 'playFab') return; // bound once at start-up
     if (btn.id === 'memCleanBtn') { btn.addEventListener('click', () => cleanMemoryNow(btn)); return; }
@@ -993,7 +998,7 @@ function pageLaunch() {
             <div class="sr-control"><button class="btn tonal" data-act="mem-clean" id="memCleanBtn"><span class="icon">cleaning_services</span>清理</button></div>
           </div>
           <div class="mem-result small muted" id="memResult">${renderMemResult(S.memResult)}</div>
-        ` })},
+        ` })}
 
         <div class="setting-group">
           <div class="sg-head"><span class="icon">code</span><h3>即将执行的命令</h3><button class="btn small text" data-act="copy" data-text="" id="copyCmd"><span class="icon">content_copy</span>复制</button></div>
@@ -1237,15 +1242,52 @@ function pageAudio() {
 
 function pageMods() {
   const mods = S.state.mods;
+  const mandy = mods?.mandy || { installed: false, dllPath: '', gameRunning: false };
+  const rootOk = !!S.state.config.larpRoot;
   return `${pageHead('模组', 'mods\\ 目录下的 .dll / .asi 会在启动时载入；这里同时放兼容层的实验开关。', `
       <button class="btn tonal" data-act="reveal" data-path="${esc(mods.dir || '')}"><span class="icon">folder_open</span>打开 mods</button>`)}
     <div class="setting-group">
+      <div class="sg-head"><span class="icon">swap_horiz</span><h3>角色替换</h3><span class="spacer"></span>${mandy.installed ? badge('已安装', 'ok', 'check') : badge('未安装', '')}</div>
+      <div class="setting-row">
+        <div class="sr-main">
+          <div class="sr-title"><span class="name">替换露西亚为曼迪</span>${badge('Mandy Love', 'tertiary', 'swap_horiz')}</div>
+          <div class="sr-about">游戏里的露西亚全部换成曼迪：任务、过场同样生效，衣橱照常给曼迪穿露西亚的衣服。
+            需要 <b>1.0.2.1</b> 版本的游戏。开关打开时从 GitHub（Cosatal/Mandy-love，GPL-3.0）下载并安装为
+            <span class="mono">bin\\winmm.dll</span>；关闭时移除该文件与 protagonist-swap.ini。
+            不要与其他角色替换类模组（完整版 Protagonist Swap、Vicky Mod 等）同时使用。
+            <b>已知问题</b>：游戏内按 <b>=</b>（裸体切换）可能卡死（上游 bug，发布的 DLL 未必包含修复）；
+            卡死时结束游戏进程，关闭此开关或按下方步骤用 mod = off 恢复即可，存档不会损坏。
+            首次使用：启动 → 载入存档 → 存档 → 再载入一次，衣橱才会给曼迪穿衣。</div>
+          <div class="sr-meta mono">${esc(mandy.dllPath || 'bin\\winmm.dll')}</div>
+        </div>
+        <div class="sr-control"><label class="switch"><input type="checkbox" id="mandySwitch" ${mandy.installed ? 'checked' : ''} ${!rootOk || mandy.gameRunning ? 'disabled' : ''}><span class="track"></span><span class="thumb"></span></label></div>
+      </div>
+      <div class="small muted" style="padding:0 16px 14px">卡死恢复：结束游戏 → 关闭开关（或把 bin\\protagonist-swap.ini 的 mod 改为 off）→ 重新启动游戏即为露西亚。
+      移除前建议：先在游戏内把 mod 设为 off、重新存档一次，再关闭开关；以曼迪身份保存的存档会保留她的服装。
+      问题日志：bin\\protagonist-swap.log（卡死时会停在某一步，可直接发给模组作者）。</div>
+    </div>
+    <div class="section">
+      <div class="setting-group">
       <div class="sg-head"><span class="icon">extension</span><h3>已安装模组</h3><span class="spacer"></span>${badge(`${mods.list?.length || 0} 个文件`, '')}</div>
       <div style="padding:8px 16px">
         ${mods.list?.length ? mods.list.map((m) => `<div class="check-row"><span class="icon">deployed_code</span><span class="ck-label">${esc(m.name)}</span><span class="ck-detail">${(m.size / 1024).toFixed(0)} KB</span></div>`).join('') : '<div class="small muted" style="padding:12px 0">mods\\ 目录为空。把训练器或 ASI 模组放进去即可。</div>'}
       </div>
     </div>
     <div class="section">${groupCard({ name: '模组与实验开关', icon: 'science', desc: '这些开关会作为环境变量传给 larp.exe。', rowsHtml: ENV_SETS.mods.map((n) => envRow(n)).join('') })}</div>`;
+}
+
+async function setMandy(enable, sw) {
+  sw.disabled = true;
+  try {
+    const r = await apiPost(enable ? '/api/mods/mandy/install' : '/api/mods/mandy/remove');
+    S.state = await apiGet('/api/state');
+    snack(enable ? '已安装「替换露西亚为曼迪」，重启游戏生效' : '已移除「替换露西亚为曼迪」', null, 'success');
+    render();
+  } catch (err) {
+    snack(err.message, null, 'error');
+    sw.checked = !enable; // 恢复到实际状态
+    sw.disabled = false;
+  }
 }
 
 function pageEnvAll() {
@@ -1341,7 +1383,7 @@ function pageAbout() {
         <h2 class="typescale-headline-small" style="margin:0 0 4px">Laolong GTALauncher</h2>
         <div class="small muted">为 LARP（LarpCity）打造的 GTA6 第三方图形启动器 · Material 3 界面 · 本地运行，不上传任何数据</div>
       </div>
-      ${badge('v1.1.1', 'primary')}
+      ${badge('v1.2.0', 'primary')}
     </div>
     <div class="section">${groupCard({ name: '它做什么', icon: 'info', rowsHtml: `<div style="padding:14px 16px" class="stack tight small">
       <div>· 读取 / 写入 larp 自己的 settings.ini、options.ini、controls.ini、user.env 与 game-dir.txt，不引入私有格式。</div>
@@ -1603,7 +1645,7 @@ function updateCommandPreview() {
 
 // ------------------------------------------------------------------ folder picking
 async function pickLarpRoot() {
-  pickFolder({ title: '选择 Larp 运行时目录', mode: 'larp', initial: S.state.config.larpRoot || S.state.roots?.[0], onPick: async (p) => {
+  pickFolder({ title: '选择 Larp 运行时目录', mode: 'larp', initial: S.state.config.larpRoot || '', onPick: async (p) => {
     try {
       S.state = await apiPost('/api/config', { larpRoot: p });
       snack('已设置 Larp 目录', null, 'success');
@@ -1995,6 +2037,8 @@ document.addEventListener('keydown', (e) => {
 });
 
 document.addEventListener('click', (e) => {
+  // Dialogs are created after bindPage(), so their close buttons are wired here.
+  if (e.target.closest('[data-act="dialog-close"]')) { closeDialog(); return; }
   const head = e.target.closest('[data-group-toggle]');
   if (head) {
     const group = head.dataset.groupToggle;

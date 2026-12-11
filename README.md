@@ -8,7 +8,7 @@
 [![C++](https://img.shields.io/badge/C%2B%2B-17-00599C?logo=cplusplus&logoColor=white)](#从源码构建)
 [![UI](https://img.shields.io/badge/UI-Material%203-FF2D8A)](https://m3.material.io/)
 [![License](https://img.shields.io/badge/license-GPL--3.0--or--later-blue)](LICENSE)
-[![Version](https://img.shields.io/badge/version-1.1.1-success)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.2.0-success)](CHANGELOG.md)
 [![Author](https://img.shields.io/badge/GitHub-long--bili-181717?logo=github)](https://github.com/long-bili/)
 
 <img src="assets/screenshots/01-splash.png" alt="启动动画" width="880">
@@ -67,7 +67,7 @@ LARP 是一个在 Windows 上原生运行该 Xbox Series 作品的兼容层，�
 | 输入与控制 | `controls.ini` + 环境变量 | 键位档案、鼠标/驾驶选项、**30 个按键绑定**、DualSense 扳机/灯条/触觉 |
 | 全部环境变量 | 启动环境（不改写 `user.env`） | 文档中的全部 **154 个 `LARP_*`** |
 | 启动 | `options.ini` + 命令行 | Series X / Series S、`stream_budget`、`card_budget`、跳过开场、附加参数 |
-| 模组 | `mods\` + 环境变量 | 已安装模组列表；`LARP_NO_MODS`、`LARP_HOST_NAME` 等 |
+| 模组 | `mods\` + 环境变量 | 已安装模组列表；`LARP_NO_MODS`、`LARP_HOST_NAME` 等；内置「替换露西亚为曼迪」角色替换模组开关（自动从 GitHub 安装/移除） |
 | 配置文件 | 原始编辑 | 五个文件的全文编辑，保留注释与未知键 |
 
 - **取值有限的字段全部是下拉框**：114 个环境变量包含开关、语言、DLSS 预设 A–O、

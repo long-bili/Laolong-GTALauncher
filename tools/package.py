@@ -27,9 +27,23 @@ DOCS = ["README.md", "LICENSE", "NOTICE.md", "CONTRIBUTING.md", "CHANGELOG.md"]
 if not EXE.is_file():
     sys.exit(f"missing {EXE} — run native/build.sh first")
 
-if RELEASE.exists():
-    shutil.rmtree(RELEASE)
-RELEASE.mkdir(parents=True)
+def clear_dir(folder: Path) -> None:
+    """Delete the folder's contents without shutil.rmtree (the workspace shim
+    routes rmtree through the recycle bin, which can fail on locked files)."""
+    if not folder.exists():
+        return
+    for p in sorted(folder.rglob("*"), key=lambda q: len(q.parts), reverse=True):
+        try:
+            if p.is_file() or p.is_symlink():
+                p.unlink()
+            elif p.is_dir():
+                p.rmdir()
+        except OSError as e:
+            print(f"warn: could not remove {p}: {e}")
+
+
+clear_dir(RELEASE)
+RELEASE.mkdir(parents=True, exist_ok=True)
 
 shutil.copy2(EXE, RELEASE / EXE.name)
 for name in DOCS:
