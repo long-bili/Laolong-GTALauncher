@@ -479,3 +479,41 @@
 }
 .setting-row .sr-control .select-btn .mono-inline { font-family: var(--font-mono); font-size: 12px; }
 .setting-row .sr-control .select-btn { min-width: 170px; max-width: 250px; }
+
+
+/* ---------------------------------------------------------------- theme reveal */
+/* The new theme is revealed by the clip-path animation in toggleTheme(); the
+   default snapshot cross-fade would double it, so it is switched off. */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+::view-transition-old(root) { z-index: 1; }
+::view-transition-new(root) { z-index: 2; }
+
+@media (prefers-reduced-motion: reduce) {
+  ::view-transition-old(root),
+  ::view-transition-new(root) { animation: none !important; }
+}
+
+
+/* ---------------------------------------------------- floating play button */
+/* On every page but the overview the launch button floats above the content;
+   extra bottom padding keeps the last card clear of it. */
+.play-fab {
+  position: fixed; right: 28px; bottom: 28px; z-index: 30;
+  box-shadow: var(--elev-4);
+}
+.play-fab:disabled { opacity: .5; box-shadow: var(--elev-1); cursor: default; }
+.app.has-float-fab .content { padding-bottom: 140px; }
+/* On window widths that have room, reserve a right-hand gutter for the floating
+   button so no row or control ever sits underneath it. */
+@media (min-width: 1100px) {
+  .app.has-float-fab .content { padding-right: 212px; }
+}
+.play-ghost { position: fixed; margin: 0; pointer-events: none; z-index: 90; }
+@media (max-width: 760px) {
+  .play-fab { right: 18px; bottom: 18px; }
+  .app.has-float-fab .content { padding-bottom: 128px; }
+}

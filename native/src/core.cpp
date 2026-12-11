@@ -13,6 +13,7 @@
 #include <shellapi.h>
 #include <dxgi1_6.h>
 #include <tlhelp32.h>
+#include <psapi.h>
 #include <wchar.h>
 
 #include <algorithm>
@@ -223,6 +224,7 @@ void loadConfig() {
             if (l.contains("cardBudget")) g_config.cardBudget = l["cardBudget"].is_string() ? l["cardBudget"].get<std::string>() : std::to_string(l["cardBudget"].get<long long>());
             if (l.contains("titleArgs") && l["titleArgs"].is_string()) g_config.titleArgs = l["titleArgs"];
             if (l.contains("useUserEnv") && l["useUserEnv"].is_boolean()) g_config.useUserEnv = l["useUserEnv"];
+            if (l.contains("preClean") && l["preClean"].is_boolean()) g_config.preClean = l["preClean"];
             if (l.contains("env") && l["env"].is_object())
                 for (auto it = l["env"].begin(); it != l["env"].end(); ++it)
                     if (it.value().is_string()) g_config.env[it.key()] = it.value().get<std::string>();
@@ -246,6 +248,7 @@ void saveConfig() {
                    {"cardBudget", g_config.cardBudget},
                    {"titleArgs", g_config.titleArgs},
                    {"useUserEnv", g_config.useUserEnv},
+                   {"preClean", g_config.preClean},
                    {"env", g_config.env}};
     j["tools"] = {{"nvHeapMb", g_config.nvHeapMb}};
     writeFileUtf8(configPath(), j.dump(2));
@@ -778,6 +781,182 @@ json diagnosis(int code, const std::string& error, int seconds) {
 
 std::wstring quoteWinArg(const std::wstring& arg);
 
+// ------------------------------------------------------------- pre-launch memory cleanup
+void emit(const json& j);       // defined in the launch section below
+void pushLine(const std::string& stream, const std::string& text);
+// Safe by design: nothing is terminated, nothing is unloaded. We only ask
+// Windows to move pages that are not currently in use out of process working
+// sets (EmptyWorkingSet) and to empty the standby list / file cache, which is
+// plain cache. Running programs keep working; they may page back in slowly.
+bool enablePrivilege(const wchar_t* name) {
+    HANDLE tok = nullptr;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &tok)) return false;
+    TOKEN_PRIVILEGES tp{};
+    tp.PrivilegeCount = 1;
+    if (!LookupPrivilegeValueW(nullptr, name, &tp.Privileges[0].Luid)) { CloseHandle(tok); return false; }
+    tp.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+    BOOL ok = AdjustTokenPrivileges(tok, FALSE, &tp, sizeof(tp), nullptr, nullptr);
+    DWORD err = GetLastError();
+    CloseHandle(tok);
+    return ok && err == ERROR_SUCCESS;
+}
+
+json memoryCleanup() {
+    const double MB = 1024.0 * 1024.0;
+    json out;
+    out["ok"] = true;
+
+    MEMORYSTATUSEX before{};
+    before.dwLength = sizeof(before);
+    GlobalMemoryStatusEx(&before);
+    const unsigned long long availBefore = before.ullAvailPhys;
+
+    enablePrivilege(L"SeProfileSingleProcessPrivilege");
+    enablePrivilege(L"SeIncreaseQuotaPrivilege");
+
+    auto k32 = GetModuleHandleW(L"kernel32.dll");
+    auto pEmpty = (BOOL(WINAPI*)(HANDLE))GetProcAddress(k32, "K32EmptyWorkingSet");
+    auto pMemInfo = (BOOL(WINAPI*)(HANDLE, PROCESS_MEMORY_COUNTERS*, DWORD))GetProcAddress(k32, "K32GetProcessMemoryInfo");
+    if (!pEmpty) { auto psapi = LoadLibraryW(L"psapi.dll"); if (psapi) pEmpty = (BOOL(WINAPI*)(HANDLE))GetProcAddress(psapi, "EmptyWorkingSet"); }
+    if (!pMemInfo) { auto psapi = LoadLibraryW(L"psapi.dll"); if (psapi) pMemInfo = (BOOL(WINAPI*)(HANDLE, PROCESS_MEMORY_COUNTERS*, DWORD))GetProcAddress(psapi, "GetProcessMemoryInfo"); }
+
+    const DWORD self = GetCurrentProcessId();
+    const bool gameRunning = g_launch.running; // never touch a running game
+    unsigned long long wsBefore = 0, wsAfter = 0;
+    int tried = 0, trimmed = 0;
+
+    auto forEachProcess = [&](const std::function<void(HANDLE, const PROCESSENTRY32W&)>& fn) {
+        HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if (snap == INVALID_HANDLE_VALUE) return;
+        PROCESSENTRY32W pe{};
+        pe.dwSize = sizeof(pe);
+        if (Process32FirstW(snap, &pe)) {
+            do {
+                if (pe.th32ProcessID == self || pe.th32ProcessID == 0) continue;
+                HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SET_QUOTA | PROCESS_VM_READ,
+                                       FALSE, pe.th32ProcessID);
+                if (h) { fn(h, pe); CloseHandle(h); }
+            } while (Process32NextW(snap, &pe));
+        }
+        CloseHandle(snap);
+    };
+
+    forEachProcess([&](HANDLE h, const PROCESSENTRY32W&) {
+        PROCESS_MEMORY_COUNTERS mc{};
+        mc.cb = sizeof(mc);
+        if (pMemInfo && pMemInfo(h, &mc, sizeof(mc))) wsBefore += mc.WorkingSetSize;
+    });
+
+    if (!gameRunning && pEmpty) {
+        forEachProcess([&](HANDLE h, const PROCESSENTRY32W& pe) {
+            (void)pe;
+            tried++;
+            if (pEmpty(h)) trimmed++;
+        });
+        forEachProcess([&](HANDLE h, const PROCESSENTRY32W&) {
+            PROCESS_MEMORY_COUNTERS mc{};
+            mc.cb = sizeof(mc);
+            if (pMemInfo && pMemInfo(h, &mc, sizeof(mc))) wsAfter += mc.WorkingSetSize;
+        });
+    } else {
+        wsAfter = wsBefore;
+    }
+
+    // Empty the standby list (plain cache: pages on it are re-read from disk
+    // if something needs them again — no data is lost, no process is stopped).
+    bool purgeOk = false;
+    auto ntdll = GetModuleHandleW(L"ntdll.dll");
+    auto pNtSetSysInfo = (LONG(WINAPI*)(ULONG, PVOID, ULONG))GetProcAddress(ntdll, "NtSetSystemInformation");
+    if (pNtSetSysInfo) {
+        ULONG cmd = 4; // MemoryPurgeStandbyList
+        LONG st = pNtSetSysInfo(80 /*SystemMemoryListInformation*/, &cmd, sizeof(cmd));
+        purgeOk = (st == 0);
+        if (!purgeOk) {
+            cmd = 3; // MemoryPurgeLowPriorityStandbyList
+            st = pNtSetSysInfo(80, &cmd, sizeof(cmd));
+            purgeOk = (st == 0);
+        }
+    }
+
+    // Trim + restore the system file cache (the classic, fully reversible trick).
+    bool cacheOk = false;
+    auto pGetCache = (BOOL(WINAPI*)(DWORDLONG*, DWORDLONG*, DWORD*))GetProcAddress(k32, "K32GetSystemFileCacheSize");
+    auto pSetCache = (BOOL(WINAPI*)(DWORDLONG, DWORDLONG, DWORD))GetProcAddress(k32, "K32SetSystemFileCacheSize");
+    if (!pGetCache || !pSetCache) {
+        auto psapi = LoadLibraryW(L"psapi.dll");
+        if (psapi) {
+            if (!pGetCache) pGetCache = (BOOL(WINAPI*)(DWORDLONG*, DWORDLONG*, DWORD*))GetProcAddress(psapi, "GetSystemFileCacheSize");
+            if (!pSetCache) pSetCache = (BOOL(WINAPI*)(DWORDLONG, DWORDLONG, DWORD))GetProcAddress(psapi, "SetSystemFileCacheSize");
+        }
+    }
+    if (pGetCache && pSetCache) {
+        DWORDLONG minB = 0, maxB = 0;
+        DWORD flags = 0;
+        if (pGetCache(&minB, &maxB, &flags) && pSetCache((DWORDLONG)-1, (DWORDLONG)-1, 0)) {
+            cacheOk = true;
+            Sleep(150);
+            pSetCache(minB, maxB, flags); // put the original limits back
+        }
+    }
+
+    MEMORYSTATUSEX after{};
+    after.dwLength = sizeof(after);
+    GlobalMemoryStatusEx(&after);
+    const unsigned long long availAfter = after.ullAvailPhys;
+
+    const double freedWS = wsAfter < wsBefore ? (wsBefore - wsAfter) / MB : 0.0;
+    const double availFreed = availAfter > availBefore ? (availAfter - availBefore) / MB : 0.0;
+    const bool low = availAfter < (2ull << 30) || after.ullAvailPhys * 100.0 / after.ullTotalPhys < 12.0;
+
+    out["freedMB"] = (int)(freedWS + 0.5);
+    out["availBeforeMB"] = (int)(availBefore / MB);
+    out["availAfterMB"] = (int)(availAfter / MB);
+    out["totalMB"] = (int)(before.ullTotalPhys / MB);
+    out["tried"] = tried;
+    out["trimmed"] = trimmed;
+    out["purgeOk"] = purgeOk;
+    out["cacheOk"] = cacheOk;
+    out["gameRunning"] = gameRunning;
+    out["lowMemory"] = low;
+    if (low) {
+        char buf[256];
+        snprintf(buf, sizeof(buf), "清理后可用内存约 %d MB（占 %.0f%%），仍然偏低。建议关闭占用内存的大型程序，或改用 Series S 档位。",
+                 (int)(availAfter / MB), after.ullAvailPhys * 100.0 / after.ullTotalPhys);
+        out["lowMemoryWarning"] = buf;
+    }
+    out["freedTotalMB"] = (int)(freedWS / MB + availFreed + 0.5);
+    return out;
+}
+
+void runPreLaunchCleanup() {
+    json r = memoryCleanup();
+    std::string line = "内存清理：";
+    if (r.value("gameRunning", false)) {
+        line += "游戏运行中，仅清理系统缓存，不修剪程序工作集；";
+    } else {
+        line += "修剪 " + std::to_string(r.value("trimmed", 0)) + " 个进程工作集";
+        if (r.value("purgeOk", false)) line += "，已清空待机缓存";
+        line += "；";
+    }
+    if (r["availAfterMB"].get<int>() > r["availBeforeMB"].get<int>()) {
+        line += "可用内存 " + std::to_string(r["availBeforeMB"].get<int>()) + " → "
+              + std::to_string(r["availAfterMB"].get<int>()) + " MB";
+    } else {
+        line += "可用内存 " + std::to_string(r["availAfterMB"].get<int>()) + " MB";
+    }
+    if (r["freedMB"].get<int>() > 0) line += "（释放约 " + std::to_string(r["freedMB"].get<int>()) + " MB）";
+    pushLine("launcher", line);
+    if (r.value("lowMemory", false)) {
+        pushLine("launcher", "内存提示：" + r.value("lowMemoryWarning", "可用内存偏低，建议关闭占用内存的程序。"));
+        json d;
+        d["level"] = "warn";
+        d["title"] = "可用内存偏低";
+        d["text"] = r.value("lowMemoryWarning", "");
+        d["fixes"] = json::array({"关闭浏览器等占用内存的程序", "或改用 Series S 档位以降低内存预算"});
+        emit(d);
+    }
+}
+
 struct LaunchPlan {
     std::wstring exe, cwd;
     std::string command;
@@ -918,6 +1097,8 @@ void startLaunch() {
     std::wstring cwd = plan.cwd;
     std::vector<wchar_t> env = buildEnvBlock(plan.env);
 
+    if (g_config.preClean) runPreLaunchCleanup();
+
     BOOL ok = CreateProcessW(plan.exe.c_str(), cmdline.data(), nullptr, nullptr, TRUE,
                              CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT, env.data(), cwd.c_str(), &si, &pi);
     CloseHandle(outWrite);
@@ -957,6 +1138,10 @@ void startLaunch() {
     std::thread(readerLoop, outRead, "stdout").detach();
     std::thread(readerLoop, errRead, "stderr").detach();
 
+    if (g_config.preClean) {
+        // re-run the report so the numbers reflect the moment right before the game starts
+        // (the cleanup itself already logged its lines)
+    }
     pushLine("launcher", "启动命令：" + plan.command);
     pushLine("launcher", "工作目录：" + narrow(plan.cwd));
     emit({{"event", "status"}, {"data", buildLaunchState()}});
@@ -1245,6 +1430,7 @@ json buildState() {
                             {"cardBudget", g_config.cardBudget},
                             {"titleArgs", g_config.titleArgs},
                             {"useUserEnv", g_config.useUserEnv},
+                            {"preClean", g_config.preClean},
                             {"env", g_config.env}};
     configJson["tools"] = {{"nvHeapMb", g_config.nvHeapMb}};
 
@@ -1353,6 +1539,7 @@ json handle(const std::string& cmd, const json& args) {
             if (l.contains("console") && l["console"].is_string()) g_config.consoleProfile = l["console"];
             if (l.contains("skipIntro") && l["skipIntro"].is_boolean()) g_config.skipIntro = l["skipIntro"];
             if (l.contains("useUserEnv") && l["useUserEnv"].is_boolean()) g_config.useUserEnv = l["useUserEnv"];
+            if (l.contains("preClean") && l["preClean"].is_boolean()) g_config.preClean = l["preClean"];
             if (l.contains("titleArgs") && l["titleArgs"].is_string()) g_config.titleArgs = l["titleArgs"];
             if (l.contains("streamBudget")) g_config.streamBudget = l["streamBudget"].is_string() ? l["streamBudget"].get<std::string>() : std::to_string(l["streamBudget"].get<long long>());
             if (l.contains("cardBudget")) g_config.cardBudget = l["cardBudget"].is_string() ? l["cardBudget"].get<std::string>() : std::to_string(l["cardBudget"].get<long long>());
@@ -1426,6 +1613,7 @@ json handle(const std::string& cmd, const json& args) {
             if (l.contains("cardBudget")) g_config.cardBudget = l["cardBudget"].is_string() ? l["cardBudget"].get<std::string>() : std::to_string(l["cardBudget"].get<long long>());
             if (l.contains("skipIntro") && l["skipIntro"].is_boolean()) g_config.skipIntro = l["skipIntro"];
             if (l.contains("useUserEnv") && l["useUserEnv"].is_boolean()) g_config.useUserEnv = l["useUserEnv"];
+            if (l.contains("preClean") && l["preClean"].is_boolean()) g_config.preClean = l["preClean"];
             if (l.contains("titleArgs") && l["titleArgs"].is_string()) g_config.titleArgs = l["titleArgs"];
             if (l.contains("env") && l["env"].is_object())
                 for (auto it = l["env"].begin(); it != l["env"].end(); ++it)
@@ -1523,6 +1711,7 @@ json handle(const std::string& cmd, const json& args) {
         return {{"path", narrow(p)}, {"lines", lines.size()}, {"text", joined}};
     }
 
+    if (cmd == "mem.clean") return memoryCleanup();
     if (cmd == "pick.folder") {
         std::wstring title = widen(args.value("title", "选择文件夹"));
         std::wstring initial = widen(args.value("initial", ""));

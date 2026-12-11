@@ -717,7 +717,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                                 })
                                 .Get());
                 }
-                SetTimer(hwnd, 3, 400, nullptr);
+                SetTimer(hwnd, 3, 700, nullptr);
             } else if (wp == 12) {
                 KillTimer(hwnd, 12);
                 PostMessageW(hwnd, WM_CLOSE, 0, 0);
@@ -727,6 +727,16 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 handleNavigationResult(g_attempt, FALSE, -1);
             } else if (wp == 3) {
                 KillTimer(hwnd, 3);
+                if (g_webview) {
+                    g_webview->ExecuteScript(
+                        L"JSON.stringify({theme:document.documentElement.dataset.theme,play:(function(){var f=document.getElementById('playFab');if(!f)return null;var r=f.getBoundingClientRect();return{hidden:f.classList.contains('hidden'),ghosts:document.querySelectorAll('.play-ghost').length,right:Math.round(innerWidth-r.right),bottom:Math.round(innerHeight-r.bottom),w:Math.round(r.width),h:Math.round(r.height),pad:getComputedStyle(document.getElementById('content')).paddingBottom};})()})",
+                        Callback<ICoreWebView2ExecuteScriptCompletedHandler>(
+                            [](HRESULT, LPCWSTR result) -> HRESULT {
+                                logLine(("post shot: " + core::narrow(result ? result : L"")).c_str());
+                                return S_OK;
+                            })
+                            .Get());
+                }
                 captureViaCdp(g_shotPath);
             } else if (wp == 2) {
                 KillTimer(hwnd, 2);
@@ -803,6 +813,9 @@ void runSelfTest() {
         report["command"] = plan["command"];
         report["env_count"] = plan["env"].size();
         report["env"] = plan["env"];
+
+        logLine("selftest: mem clean");
+        report["memClean"] = core::handle("mem.clean", json::object());
 
         report["log_files"] = core::handle("logs.list", json::object())["list"].size();
         logLine("selftest: tool config");

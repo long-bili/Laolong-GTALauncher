@@ -8,7 +8,7 @@
 [![C++](https://img.shields.io/badge/C%2B%2B-17-00599C?logo=cplusplus&logoColor=white)](#从源码构建)
 [![UI](https://img.shields.io/badge/UI-Material%203-FF2D8A)](https://m3.material.io/)
 [![License](https://img.shields.io/badge/license-GPL--3.0--or--later-blue)](LICENSE)
-[![Version](https://img.shields.io/badge/version-1.0.0-success)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.1.1-success)](CHANGELOG.md)
 [![Author](https://img.shields.io/badge/GitHub-long--bili-181717?logo=github)](https://github.com/long-bili/)
 
 <img src="assets/screenshots/01-splash.png" alt="启动动画" width="880">
@@ -107,6 +107,9 @@ LARP 是一个在 Windows 上原生运行该 Xbox Series 作品的兼容层，�
 - 开场动画：渐变光晕 + 霓虹网格 + 色差字标 + 真实启动步骤进度。
 - 侧边栏图标完整保留；分类标签可折叠（条目数 + 箭头，`1fr → 0fr` 过渡），
   顶栏按钮可整体收起侧边栏；跳转到被收起分组时自动展开。
+- 切换明暗主题时，新主题以圆形揭示从顶栏按钮扩散到整个窗口。
+- 「启动游戏」在概览页位于页头，切换到其它页面时沿贝塞尔曲线飞到右下角悬浮；返回概览时飞回原位。
+  悬浮状态下页面底部与右侧预留空间，宽窗口下按钮位于内容之外的留白带里，不遮挡任何设置行。
 - 界面文字默认不可框选；输入框、日志、命令预览等需要复制的位置保持可选。
 
 ---
@@ -178,6 +181,7 @@ Get-FileHash .\LaolongGTALauncher.exe -Algorithm SHA256
 | 显存预算上限 | `card_budget`（MB）；留空使用系统报告的预算 |
 | 跳过开场影片 | 传入 `-skipToIIS`，与 `series-x.cmd` 一致 |
 | 游戏命令行参数 | 追加在 `--` 之后的参数 |
+| 启动前内存清理 | 自动修剪各程序工作集并清空待机缓存（不关闭任何程序），结果显示释放量；可用内存不足时给出提示 |
 | 读取 `user.env` | 把 `user.env` 的 `LARP_*` 一并传入；界面覆盖优先 |
 
 ### 5.2 一键方案

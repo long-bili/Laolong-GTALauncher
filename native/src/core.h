@@ -51,6 +51,7 @@ struct Config {
     std::string cardBudget = "default";
     std::string titleArgs;
     bool useUserEnv = true;
+    bool preClean = true;
     std::map<std::string, std::string> env;
     int nvHeapMb = 2048;
 };

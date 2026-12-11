@@ -108,6 +108,7 @@ const S = {
   search: { logs: '', graphics: '' },
   booted: false,
   drawerCollapsed: false,
+  memResult: null,
   // Group headers in the drawer: true = expanded. Session-only, all open at start.
   navGroups: {},
 };
@@ -366,16 +367,108 @@ function render() {
   }[S.route] || pageDashboard;
   view.innerHTML = `<div class="page">${page()}</div>`;
   bindPage();
+  syncPlayFab();
   view.scrollTop = keepScroll;
 }
 
 function navigate(route) {
   if (!PAGE_META[route]) return;
+  const from = playButtonRect();
+  const changed = route !== S.route;
   S.route = route;
   revealRouteGroup(route);
   history.replaceState(null, '', `#${route}`);
   render();
+  if (changed) flyPlayButton(from, playButtonRect());
   if (window.innerWidth <= 760) $('#drawer').classList.remove('open');
+}
+
+// ---------------------------------------------------- floating play button
+function playButtonEl() {
+  return S.route === 'dashboard'
+    ? $('.hero-fab[data-act="play"]')
+    : $('#playFab');
+}
+
+function playButtonRect() {
+  const el = playButtonEl();
+  // `offsetParent` is null for position:fixed elements, so measure instead.
+  if (!el || el.classList.contains('hidden')) return null;
+  const r = el.getBoundingClientRect();
+  return r.width && r.height ? { left: r.left, top: r.top, width: r.width, height: r.height } : null;
+}
+
+function syncPlayFab() {
+  const fab = $('#playFab');
+  if (!fab) return;
+  const floating = S.route !== 'dashboard';
+  fab.classList.toggle('hidden', !floating);
+  fab.disabled = !S.state?.game?.ok;
+  $('#app').classList.toggle('has-float-fab', floating);
+}
+
+let playFlight = null;
+
+function cancelPlayFlight() {
+  if (!playFlight) return;
+  const { ghost, dest, anim } = playFlight;
+  try { anim.cancel(); } catch {}
+  ghost.remove();
+  if (dest) dest.style.visibility = '';
+  playFlight = null;
+}
+
+/** Move a copy of the button from `from` to `to` along a quadratic Bézier. */
+function flyPlayButton(from, to) {
+  cancelPlayFlight();
+  if (!from || !to) return;
+  if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  const dx = to.left - from.left;
+  const dy = to.top - from.top;
+  const distance = Math.hypot(dx, dy);
+  if (distance < 4) return;
+
+  const dest = playButtonEl();
+  if (!dest) return;
+  const ghost = dest.cloneNode(true);
+  ghost.removeAttribute('id');
+  ghost.setAttribute('aria-hidden', 'true');
+  ghost.classList.add('play-ghost');
+  ghost.style.left = `${from.left}px`;
+  ghost.style.top = `${from.top}px`;
+  ghost.style.width = `${from.width}px`;
+  ghost.style.height = `${from.height}px`;
+  dest.style.visibility = 'hidden';
+  document.body.appendChild(ghost);
+
+  // Bow the path towards the middle of the window, so the flight reads as an arc.
+  let px = -dy / distance;
+  let py = dx / distance;
+  const midX = (from.left + to.left) / 2;
+  const midY = (from.top + to.top) / 2;
+  const bow = Math.min(150, distance * 0.2);
+  const away = Math.hypot(midX + px * bow - innerWidth / 2, midY + py * bow - innerHeight / 2);
+  const towards = Math.hypot(midX - px * bow - innerWidth / 2, midY - py * bow - innerHeight / 2);
+  if (away > towards) { px = -px; py = -py; }
+  const cx = midX + px * bow;
+  const cy = midY + py * bow;
+
+  const frames = [];
+  const steps = 28;
+  for (let i = 0; i <= steps; i++) {
+    let t = i / steps;
+    t = t * t * (3 - 2 * t); // ease-in-out along the path
+    const x = (1 - t) ** 2 * from.left + 2 * (1 - t) * t * cx + t ** 2 * to.left;
+    const y = (1 - t) ** 2 * from.top + 2 * (1 - t) * t * cy + t ** 2 * to.top;
+    frames.push({ transform: `translate(${x - from.left}px, ${y - from.top}px)` });
+  }
+  const anim = ghost.animate(frames, { duration: 470, easing: 'linear', fill: 'forwards' });
+  playFlight = { ghost, dest, anim };
+  anim.onfinish = () => {
+    ghost.remove();
+    dest.style.visibility = '';
+    playFlight = null;
+  };
 }
 
 // ------------------------------------------------------------------ small UI pieces
@@ -683,6 +776,8 @@ function bindBaseFields() {
   });
 
   $$('[data-act]').forEach((btn) => {
+    if (btn.id === 'playFab') return; // bound once at start-up
+    if (btn.id === 'memCleanBtn') { btn.addEventListener('click', () => cleanMemoryNow(btn)); return; }
     const act = btn.dataset.act;
     if (act === 'play') btn.addEventListener('click', startGame);
     if (act === 'stop') btn.addEventListener('click', stopGame);
@@ -885,6 +980,20 @@ function pageLaunch() {
           ${launchTextRow('游戏命令行参数', '追加在 -- 之后的参数，按空格分隔。', 'titleArgs', l.titleArgs, '例如 -skipToIIS')}
           ${launchSwitchRow('读取 Larp\\user.env', '把 user.env 里的 LARP_* 一起传入；下面的启动器覆盖优先于它。', 'useUserEnv', l.useUserEnv)}
         ` })}
+        ${groupCard({
+          name: '启动前内存清理', icon: 'memory',
+          desc: '启动前自动修剪各程序的工作集并清空待机缓存——不会关闭任何程序、不会丢数据，给游戏腾出可用空间。',
+          rowsHtml: `
+          ${launchSwitchRow('启动前自动清理', '每次点「启动」都先清理一次内存，结果写进下方控制台。', 'preClean', l.preClean)}
+          <div class="setting-row">
+            <div class="sr-main">
+              <div class="sr-title"><span class="name">立即清理一次</span></div>
+              <div class="sr-about">现在手动执行同样的清理，看看能释放多少内存。</div>
+            </div>
+            <div class="sr-control"><button class="btn tonal" data-act="mem-clean" id="memCleanBtn"><span class="icon">cleaning_services</span>清理</button></div>
+          </div>
+          <div class="mem-result small muted" id="memResult">${renderMemResult(S.memResult)}</div>
+        ` })},
 
         <div class="setting-group">
           <div class="sg-head"><span class="icon">code</span><h3>即将执行的命令</h3><button class="btn small text" data-act="copy" data-text="" id="copyCmd"><span class="icon">content_copy</span>复制</button></div>
@@ -943,6 +1052,31 @@ function launchTextRow(label, about, key, value, placeholder) {
     <div class="sr-control"><div class="field setting-control-text"><div class="field-box"><input data-launch="${key}" data-kind="text" value="${esc(value || '')}" placeholder="${esc(placeholder)}"></div></div></div>
   </div>`;
 }
+function renderMemResult(r) {
+  if (!r) return '还没清理过。清理不会关闭任何程序；被修剪的程序下次用到时会稍慢一点，属正常现象。';
+  let html = `<div>修剪 <b>${r.trimmed}</b> / ${r.tried} 个进程的工作集，释放约 <b>${r.freedMB} MB</b>${r.purgeOk ? '，待机缓存已清空' : ''}。</div>`;
+  html += `<div>可用内存：<b>${r.availBeforeMB} → ${r.availAfterMB} MB</b>（共 ${r.totalMB} MB）</div>`;
+  if (r.lowMemory) html += `<div style="color:var(--error);margin-top:6px">${esc(r.lowMemoryWarning)}</div>`;
+  return html;
+}
+
+async function cleanMemoryNow(btn) {
+  if (btn) btn.disabled = true;
+  try {
+    const r = await apiPost('/api/mem/clean');
+    S.memResult = r;
+    const box = $('#memResult');
+    if (box) box.innerHTML = renderMemResult(r);
+    snack(r.lowMemory
+      ? `清理完成，但可用内存仅 ${r.availAfterMB} MB，偏低`
+      : `清理完成：释放约 ${r.freedMB} MB，可用内存 ${r.availAfterMB} MB`, null, r.lowMemory ? 'warn' : 'success');
+  } catch (err) {
+    snack(`清理失败：${err.message}`, null, 'error');
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
 function launchSwitchRow(label, about, key, value) {
   return `<div class="setting-row">
     <div class="sr-main"><div class="sr-title"><span class="name">${esc(label)}</span></div><div class="sr-about">${esc(about)}</div><div class="sr-meta mono">${esc(key)}</div></div>
@@ -1207,7 +1341,7 @@ function pageAbout() {
         <h2 class="typescale-headline-small" style="margin:0 0 4px">Laolong GTALauncher</h2>
         <div class="small muted">为 LARP（LarpCity）打造的 GTA6 第三方图形启动器 · Material 3 界面 · 本地运行，不上传任何数据</div>
       </div>
-      ${badge('v1.0.0', 'primary')}
+      ${badge('v1.1.1', 'primary')}
     </div>
     <div class="section">${groupCard({ name: '它做什么', icon: 'info', rowsHtml: `<div style="padding:14px 16px" class="stack tight small">
       <div>· 读取 / 写入 larp 自己的 settings.ini、options.ini、controls.ini、user.env 与 game-dir.txt，不引入私有格式。</div>
@@ -1507,7 +1641,11 @@ async function startGame() {
     showLaunchOverlay(true);
     const res = await apiPost('/api/launch');
     S.launches.running = true;
-    snack('游戏已启动，等待着色器编译到 100%', null, 'success');
+    if (res?.memClean?.lowMemory) {
+      snack(`可用内存仅 ${res.memClean.availAfterMB} MB，建议关闭占用内存的程序`, null, 'warn');
+    } else {
+      snack('游戏已启动，等待着色器编译到 100%', null, 'success');
+    }
     renderDrawerFoot();
     const consoleState = $('#consoleState');
     if (consoleState) { consoleState.textContent = '运行中'; consoleState.classList.add('ok'); }
@@ -1736,11 +1874,67 @@ function highlightLog() {
 }
 
 // ------------------------------------------------------------------ theme & chrome
-async function toggleTheme() {
+// Theme change: a circular reveal grows from the toggle button across the whole
+// window (View Transitions API + clip-path), like switching a physical light.
+// Browsers without the API, or with reduced motion, switch instantly.
+function themeToggleOrigin(event) {
+  const btn = event?.currentTarget?.getBoundingClientRect
+    ? event.currentTarget
+    : $('#btnTheme');
+  const rect = btn ? btn.getBoundingClientRect() : null;
+  if (!rect || (!rect.width && !rect.height)) return { x: window.innerWidth - 48, y: 44 };
+  return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+}
+
+async function toggleTheme(event) {
   const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
-  document.documentElement.dataset.theme = next;
-  $('#btnTheme').querySelector('.icon').textContent = next === 'dark' ? 'light_mode' : 'dark_mode';
-  try { await apiPost('/api/config', { ui: { theme: next } }); } catch {}
+  const apply = () => {
+    document.documentElement.dataset.theme = next;
+    const icon = $('#btnTheme')?.querySelector('.icon');
+    if (icon) icon.textContent = next === 'dark' ? 'light_mode' : 'dark_mode';
+  };
+  const persist = async () => {
+    try { await apiPost('/api/config', { ui: { theme: next } }); } catch {}
+  };
+
+  const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  if (!document.startViewTransition || reduced) {
+    apply();
+    await persist();
+    return;
+  }
+
+  const { x, y } = themeToggleOrigin(event);
+  const radius = Math.hypot(Math.max(x, window.innerWidth - x), Math.max(y, window.innerHeight - y));
+  let applied = false;
+  const transition = document.startViewTransition(() => {
+    apply();
+    applied = true;
+  });
+  // A hidden/occluded window can postpone the transition indefinitely; switch
+  // the theme anyway rather than leaving the button doing nothing.
+  await Promise.race([
+    transition.ready.catch(() => {}),
+    new Promise((resolve) => setTimeout(resolve, 260)),
+  ]);
+  if (!applied) apply();
+  try {
+    document.documentElement.animate(
+      { clipPath: [`circle(0px at ${x}px ${y}px)`, `circle(${radius}px at ${x}px ${y}px)`] },
+      {
+        duration: 560,
+        easing: 'cubic-bezier(0.05, 0.7, 0.1, 1)',
+        pseudoElement: '::view-transition-new(root)',
+      },
+    );
+    await Promise.race([
+      transition.finished.catch(() => {}),
+      new Promise((resolve) => setTimeout(resolve, 900)),
+    ]);
+  } catch {
+    /* an interrupted transition is fine: the new theme is already applied */
+  }
+  await persist();
 }
 
 // The top-bar button is the drawer toggle: expanded by default, one click collapses it.
@@ -1784,6 +1978,7 @@ window.addEventListener('resize', () => {
 });
 $('#btnReload')?.addEventListener('click', async () => { await refresh(); snack('已重新读取全部配置文件', null, 'success'); });
 $('#btnTheme')?.addEventListener('click', toggleTheme);
+$('#playFab')?.addEventListener('click', startGame);
 $('#btnPlayTop')?.addEventListener('click', startGame);
 $('#btnMore')?.addEventListener('click', (e) => {
   openMenu(e.currentTarget, [
