@@ -3,15 +3,72 @@
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 的结构，
 版本号使用 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.4.0] — 2026-12-17
+
+### 新增
+- **LarpCity Neo 禁用角色替换模组**：模组页「角色替换」卡片新增提示
+  “LarpCity Neo(C++)不兼容LarpCity(Rust)的模组”；切换到 LarpCity Neo 包时自动移除
+  `bin\winmm.dll`、`protagonist-swap.ini`、`protagonist-swap.log`，迁移到 Neo 包时也不再复制这些文件；
+  Neo 包下「关闭 / 曼迪 / 维吉」选项置灰并禁止点击，后端同样拒绝安装请求。
+
+### 变更
+- 启动器版本统一更新为 **1.4.0**：同步 Windows 文件/产品版本、关于页版本徽章、HTTP User-Agent、README 与打包脚本默认版本。
+- 当前版本包含 1.2.0 的全部功能：全屏 GTA6 地图、曼迪 / 维吉角色替换、LarpCity Neo 兼容、
+  右上角「选择启动器」、切换包保留存档与模组，以及二次启动修复。
+
+### 同步最新 LarpCity main（2026-12-19，`f917e45`）
+- **Schema 更新**：设置 114 → **118** 项（新增 `ray_reconstruction`、`antilag2`、`draw_scale`，
+  `first_person` 拆分为 `first_person_on_foot` / `first_person_vehicle`；修正 `picture(...)` 构造器解析与
+  `texture_upgrades_a_frame` 页面归属；帧率选项新增 15/20/25，超分/帧生成说明同步最新中文 locale）。
+  环境变量 154 → **251** 个（新增安全模式、UMA、AMD/Intel 实验项、性能面板、地图拖动、音频/诊断等 97 项，
+  并补齐中文说明与值枚举）。
+- **启动行为**：不再强制设置 `LARP_CACHE_DIR`，默认交由 larp 解析到游戏目录旁
+  `<游戏目录名>.larp-cache`（不可用时回退 `%LOCALAPPDATA%\larp\cache`）；显式 `LARP_CACHE_DIR` 仍优先。
+  `paths.cache` 与工具页「清空管线缓存」改为操作当前有效缓存目录。
+- **安全模式**：启动页新增「常规 / 安全 / 严格」分段选项，分别传 `--safe` / `--safe-strict`；
+  `launcher.json` 新增 `launch.safeMode`，与最新 `LARP_SAFE_MODE` / `LARP_SAFE_STRICT` 接口一致。
+- **options.ini**：经典包也读取 `frame_rate`；经典包的 `card_budget` 作为命令行预算的回退项。
+- **工具与诊断**：`larp config` / `recommend` / `zip-logs` / `startup-report` 以实际启动环境运行；
+  更新退出码诊断（设备挂起、缺少 VC++ DLL、无响应挂起、安全模式/预算建议），并提示最新
+  `bin\D3D12` / `bin\dittosr` / `bin\streamline` 依赖。
+- **controls.ini**：同步最新键位（`wheel_phone_back`、`smooth_steering`、`pad_layout`、`soft_trigger`、
+  `soft_trigger_scale`、飞行键位等）与 `LARP_CONTROLS=direct`、`LARP_PROMPTS=nintendo` 等新取值。
+- 文档同步最新上游（GPL-3.0-or-later）来源说明；启动器版本保持 **1.4.0**。
+
 ## [1.2.0] — 2026-12-12
 
 ### 新增
-- **角色替换开关「替换露西亚为曼迪」**（模组页）：基于
-  [Mandy-love](https://github.com/Cosatal/Mandy-love)（角色替换 alpha 2.0 的曼迪版，GPL-3.0）。
-  开关打开时从 GitHub 下载并把 `mod\winmm.dll` 安装为 `<Larp>\bin\winmm.dll`；关闭时移除该文件与
-  `protagonist-swap.ini`。需要游戏 1.0.2.1；不与其他角色替换类模组同用。
-- 模组页显示安装状态徽章与文件路径；游戏运行中或未配置 Larp 目录时开关禁用。
+- **修复停止游戏后无法再次启动**：首次启动留下的日志刷新线程只在程序退出时才会收到停止信号，
+  第二次启动会在 `join()` 上永久卡住（界面停在“正在启动”）。现在重新启动前会先通知旧线程退出再等待，
+  停止或正常退出游戏后都可以再次点击启动。
+- **顶栏「选择启动器」按钮**：界面右上角新增按钮，打开对话框在 LarpCity（经典）与 LarpCity Neo 之间选择；
+  选定后挑选对应启动器的运行时文件夹并校验包类型，切换时自动保留旧文件夹缺失的存档/设置/模组（不覆盖已有文件）。
+- **兼容 LarpCity Neo**：自动识别 LarpCity 与 LarpCity Neo 发行包（`LarpNeo.exe` / `BUILD.txt` 的 `neo-tN` 标记）。
+  Neo 包下按 Neo 启动器的规则把 `options.ini` 的 `graphics_mode`、`frame_rate`、`stream_budget`、`preload_threads`、`pipeline_misses`（及 AMD 包的 `fsr_fg_version` 等）映射为启动参数/环境变量，并设置
+  `LARP_TRAINER=1`、`LARP_DS_TRIGGERS=1`、`LARP_PROMPTS=auto`；不改写 Neo 不认识的 `card_budget` 选项；
+  配置文件页在 Neo 包下新增 `bin\neo-switches.txt` 编辑项；界面显示检测到的包类型。
+- **切换包自动保留存档与模组**：在启动器里切换 Larp 目录（如经典 LarpCity ↔ LarpCity Neo）时，自动把旧目录的
+  `data\`（saves / storage / settings.ini / controls.ini）、`mods\`、`mfg\`、`bin\winmm.dll`、
+  `protagonist-swap.*`、`controls.ini`、`user.env`、`game-dir.txt` **仅补充新目录缺失的文件**；
+  旧包保持不动，新包已有文件一律不覆盖（并提示共保留了多少个文件）。
+- **角色替换切换「替换露西亚：曼迪 / 维吉」**（模组页）：整合
+  [Mandy-love](https://github.com/Cosatal/Mandy-love)（曼迪）与
+  [Vicky-Love](https://github.com/Cosatal/Vicky-Love)（维吉）两个 Protagonist Swap alpha 2.0 单角色版
+  （GPL-3.0），用分段按钮「关闭 / 曼迪 / 维吉」自由切换。所选模组从 GitHub 下载 `mod\winmm.dll` 安装为
+  `<Larp>\bin\winmm.dll`；两者互斥，切换时会先移除当前模组（含 `protagonist-swap.ini` / `.log`）再安装所选角色；
+  切换为「关闭」移除全部模组文件。需要游戏 1.0.2.1；不与其他角色替换类模组同用。
+- 模组页显示已启用角色徽章与文件路径；游戏运行中或未配置 Larp 目录时切换按钮禁用。
 - 对话框的「关闭」按钮改为事件委托绑定，动态创建的对话框不再出现按钮无响应的问题。
+
+### 新增
+- **侧边栏「GTA6 互动地图」**：内置一个轻量地图页（白天/夜间/手绘三种底图、拖拽平移、滚轮缩放、
+  33 类共 521 个点位的分类筛选/搜索/详情）。瓦片与点位数据来自 antwen.cn，**按需联网加载**、
+  不写入本地缓存；退出启动器时自动清除 WebView2 的网络缓存，不留本地副本。
+  地图页为独立同源资源，不影响其余设置页与启动流程。
+
+### 移除
+- **Menyoo DX12 修改器功能**：因下载即被安全软件判定为风险，已完整移除该开关、下载/安装逻辑与相关代码；
+  启动器不再提供修改器内置或下载能力。角色替换模组与其余功能不受影响。
 
 ### 修复
 - 「停止游戏」现在只终止 `larp.exe` 进程本身：移除 `taskkill /T` 进程树开关，避免连带结束由 LARP
