@@ -728,9 +728,8 @@ LarpCity Neo(C++) 不兼容 LarpCity(Rust) 的角色替换模组，切换到 Neo
 - [XCL](https://github.com/ivall/xcl) by ivall — GPL-2.0-only，行为参考
 - LarpCity 社区的所有贡献者与测试者
 
-### 地图与界面素材
+### 界面素材
 
-- GTA6 地图：[gta6map.io](https://gta6map.io/zh-CN)；回退瓦片与点位数据由 antwen.cn 聚合，不随程序分发
 - [Material Design 3](https://m3.material.io/) · [Material Symbols](https://fonts.google.com/icons)（Apache-2.0）
 - [Roboto Flex](https://fonts.google.com/specimen/Roboto+Flex)（SIL OFL 1.1）
 
