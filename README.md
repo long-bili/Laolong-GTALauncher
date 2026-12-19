@@ -59,8 +59,6 @@ LARP 在 Windows 上原生运行该 Xbox Series 作品，但配置分散在 `set
 
 本节对应 **v1.4.0**，完整历史见 [CHANGELOG.md](CHANGELOG.md)。
 
-- **全屏 GTA6 互动地图**：默认内嵌 `gta6map.io/zh-CN`，覆盖为启动器品牌，占满整个可视区域；
-  打开时隐藏侧边栏，点击右下角「返回启动器」恢复；页面滚动被锁定，滚动条隐藏。
 - **曼迪 / 维吉角色替换切换**：整合 Mandy-love 与 Vicky-Love，一套代码、一个分段控件，支持
   「关闭 / 曼迪 / 维吉」自由切换，两个模组互斥，切换时自动清理旧文件。
 - **LarpCity Neo 兼容**：自动识别经典 LarpCity 与 Neo 包；适配 Neo 的 `options.ini` 选项、
